@@ -18,8 +18,37 @@ stages/*/data/
 # Claude Code 개인 설정
 .claude/settings.local.json
 
+# 자동 세션 로그 (Stop hook이 씀. git 이력과 겹친다)
+docs/session_logs/*_auto.md
+
 # OS
 .DS_Store
 Thumbs.db
+
+# 기계 QA 출력(slide_qa, beamer_qa, 비평 라운드, oracle 원시 응답 등)
+qa/
+
+# 그림 데이터는 원고·발표 재현에 필요하므로 추적한다(위 *.parquet 제외 규칙의 예외)
+!Figures/**/*.parquet
+
+# LaTeX 빌드 부산물(paper/, Slides/, Figures/)
+*.aux
+*.log
+*.bbl
+*.blg
+*.bcf
+*.run.xml
+*.out
+*.nav
+*.snm
+*.toc
+*.synctex.gz
+*.fls
+*.fdb_latexmk
+
+# Quarto 렌더 결과(배포본은 site/에 커밋)
+Quarto/*.html
+Quarto/*_files/
+.quarto/
 
 # {{프로젝트 고유 제외 항목}}

@@ -1,12 +1,180 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "plansDirectory": "docs/plans",
   "permissions": {
+    "allow": [
+      "Bash(git status)",
+      "Bash(git status *)",
+      "Bash(git diff)",
+      "Bash(git diff *)",
+      "Bash(git log)",
+      "Bash(git log *)",
+      "Bash(git show *)",
+      "Bash(git branch --show-current)",
+      "Bash(python tools/lint_docs.py)",
+      "Bash(python tools/lint_docs.py *)",
+      "Bash(python tools/check_numbers.py)",
+      "Bash(python tools/check_numbers.py *)",
+      "Bash(python tools/quality_check.py)",
+      "Bash(python tools/quality_check.py *)",
+      "Bash(python tools/selftest.py)",
+      "Bash(python tools/selftest.py *)",
+      "Bash(python tools/check_palette_sync.py)",
+      "Bash(python tools/check_palette_sync.py *)",
+      "Bash(python tools/check_tikz_prevention.py)",
+      "Bash(python tools/check_tikz_prevention.py *)",
+      "Bash(python tools/beamer_qa.py *)",
+      "Bash(python tools/slide_qa.py *)"
+    ],
+    "ask": [
+      "Edit(./config/**)",
+      "Write(./config/**)",
+      "Edit(./docs/decisions/**)",
+      "Write(./docs/decisions/**)",
+      "Edit(./docs/claims/**)",
+      "Write(./docs/claims/**)",
+      "Edit(**/trial_registry.csv)",
+      "Write(**/trial_registry.csv)",
+      "Edit(./.claude/settings.json)",
+      "Write(./.claude/settings.json)",
+      "Edit(./.claude/hooks/**)",
+      "Write(./.claude/hooks/**)",
+      "Edit(./.claude/rules/**)",
+      "Write(./.claude/rules/**)",
+      "Bash(git rebase)",
+      "Bash(git rebase *)",
+      "Bash(git merge)",
+      "Bash(git merge *)",
+      "Bash(git pull)",
+      "Bash(git pull *)",
+      "Bash(git commit --amend)",
+      "Bash(git commit --amend *)",
+      "Bash(git commit * --amend)",
+      "Bash(git commit * --amend *)",
+      "Bash(git commit --no-verify)",
+      "Bash(git commit --no-verify *)",
+      "Bash(git commit * --no-verify)",
+      "Bash(git commit * --no-verify *)",
+      "Bash(git commit -n)",
+      "Bash(git commit -n *)",
+      "Bash(git commit * -n)",
+      "Bash(git commit * -n *)",
+      "Edit(./.githooks/**)",
+      "Write(./.githooks/**)"
+    ],
     "deny": [
-      "Read(./.env)",
-      "Read(./.env.local)",
-      "Read(./.env.production)",
+      "Read(**/.env)",
+      "Read(**/.env.local)",
+      "Read(**/.env.*.local)",
+      "Read(**/.env.production)",
+      "Read(**/.env.development)",
+      "Read(**/.env.test)",
+      "Read(**/*.pem)",
+      "Read(**/*.key)",
+      "Read(**/credentials*)",
+      "Edit(**/.env)",
+      "Edit(**/.env.local)",
+      "Edit(**/.env.*.local)",
+      "Edit(**/.env.production)",
+      "Edit(**/.env.development)",
+      "Edit(**/.env.test)",
+      "Write(**/.env)",
+      "Write(**/.env.local)",
+      "Write(**/.env.*.local)",
+      "Write(**/.env.production)",
+      "Write(**/.env.development)",
+      "Write(**/.env.test)",
+      "Edit(./data/raw/**)",
+      "Write(./data/raw/**)",
+      "Edit(./.changelog/**)",
+      "Write(./.changelog/**)",
+      "Edit(./CHANGELOG.md)",
+      "Write(./CHANGELOG.md)",
       "Bash(git push)",
-      "Bash(git push *)"
+      "Bash(git push *)",
+      "Bash(git reset --hard)",
+      "Bash(git reset --hard *)",
+      "Bash(git reset * --hard)",
+      "Bash(git reset * --hard *)",
+      "Bash(git clean)",
+      "Bash(git clean *)",
+      "Bash(git checkout .)",
+      "Bash(git checkout . *)",
+      "Bash(git checkout -- .)",
+      "Bash(git checkout -- . *)",
+      "Bash(git checkout * .)",
+      "Bash(git restore .)",
+      "Bash(git restore . *)",
+      "Bash(git restore * .)",
+      "Bash(git restore * . *)",
+      "Bash(git add -A)",
+      "Bash(git add -A *)",
+      "Bash(git add * -A)",
+      "Bash(git add * -A *)",
+      "Bash(git add --all)",
+      "Bash(git add --all *)",
+      "Bash(git add * --all)",
+      "Bash(git add * --all *)",
+      "Bash(git add .)",
+      "Bash(git add . *)",
+      "Bash(git add * .)",
+      "Bash(git add * . *)"
+    ]
+  },
+  "statusLine": {
+    "type": "command",
+    "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/statusline.py\""
+  },
+  "hooks": {
+    "PreCompact": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/pre_compact.py\"", "timeout": 10 }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "compact|resume",
+        "hooks": [
+          { "type": "command", "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/post_compact_restore.py\"", "timeout": 10 }
+        ]
+      },
+      {
+        "matcher": "startup",
+        "hooks": [
+          { "type": "command", "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/session_handoff.py\"", "timeout": 10 }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/session_handoff.py\"", "timeout": 5 }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit|Bash",
+        "hooks": [
+          { "type": "command", "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/claims_watch.py\"", "timeout": 10 }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/notify.py\"", "timeout": 5 }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/session_log.py\"", "timeout": 10 }
+        ]
+      }
     ]
   }
 }
