@@ -25,7 +25,7 @@ description: One-time initialization of a new project copied from claude-project
 3. `docs/STATUS.md`의 `{{YYYY-MM-DD}}`를 오늘 날짜로, 첫 실제 단계 행을 사용자와 정한 값으로 채운다(모르면 "대기"로 두고 보고).
 4. `docs/decisions/0001-작업-방식-채택.md`와 `docs/decisions/README.md`의 날짜를 오늘로 바꾼다. 사용자가 이 방식 일부를 쓰지 않기로 했다면 ADR 0001의 "결정"을 그 범위로 고치고, 줄인 부분을 "영향"에 적는다.
 5. `.env.example`을 프로젝트의 실제 키 이름으로 바꾼다(값은 쓰지 않는다). `.gitignore`의 `{{프로젝트 고유 제외 항목}}`을 채우거나 지운다.
-6. `.claude/settings.json`은 그대로 두되, 사용자가 Claude의 `git push`를 허용하려 하면 해당 줄을 뺀다(사용자에게 확인 후). 원천 데이터가 `data/raw/`가 아니면 deny의 `data/raw/**` 두 줄과 `.claude/rules/raw-data.md`의 `paths:`를 실제 경로로 바꾼다. 개인별로 더 넓은 권한을 원하면 `.claude/settings.local.json`(git 제외)에 넣으라고 안내한다.
+6. `.claude/settings.json`은 그대로 두되, `git push`는 기본이 "요청할 때만, 승인 창"(ask)이다. 사용자가 Claude의 push를 아예 막고 싶어 하면 ask의 `git push` 두 줄을 deny로 옮긴다(사용자에게 확인 후). 강제 push 거부는 그대로 둔다. 원천 데이터가 `data/raw/`가 아니면 deny의 `data/raw/**` 두 줄과 `.claude/rules/raw-data.md`의 `paths:`를 실제 경로로 바꾼다. 개인별로 더 넓은 권한을 원하면 `.claude/settings.local.json`(git 제외)에 넣으라고 안내한다.
 7. **사전등록**: 사전등록 양식(`docs/decisions/0000-TEMPLATE-PREREG.md`)과 시도 기록부(`stages/trial_registry.csv`)는 기본으로 들어 있다. 가설 검정을 하지 않는 프로젝트(도구 개발, 순수 기술 연구)면 둘을 지울지 묻는다. 쓸 절차 7개(사전등록, holdout, 시도 기록, 다중검정 게이트, 무작위 대조, 탐색 상한, 판정 분리)는 첫 `/preregister` 때 고르므로 여기서는 정하지 않는다.
 8. 안 쓰는 스킬은 지우지 말고 사용자에게 묻는다. `init-project` 자체는 초기화가 끝나면 지워도 되고 두어도 된다(다시 돌려도 0단계에서 멈춘다).
 

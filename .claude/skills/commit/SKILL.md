@@ -1,13 +1,13 @@
 ---
 name: commit
-description: 지금 작업을 현재 브랜치에 커밋한다. 먼저 `tools/precommit.py`와 같은 점검(비밀, lint ERROR, quality_check 치명, 주장 장부 FAIL, 도구를 고쳤으면 selftest)을 돌리고, 파일을 이름으로 골라 스테이징한 뒤 무엇이 참이 되었는지와 이유를 적은 메시지로 커밋한다. 브랜치·PR·push·merge는 하지 않는다. 사용자가 "커밋해", "commit", `/commit`이라고 분명히 말할 때만 쓴다. "다 됐다", "마무리" 같은 말에는 먼저 확인을 받는다. `--no-verify`는 쓰지 않는다.
+description: 지금 작업을 현재 브랜치에 커밋한다. 먼저 `tools/precommit.py`와 같은 점검(비밀, lint ERROR, quality_check 치명, 주장 장부 FAIL, 도구를 고쳤으면 selftest)을 돌리고, 파일을 이름으로 골라 스테이징한 뒤 무엇이 참이 되었는지와 이유를 적은 메시지로 커밋한다. 브랜치·PR·merge는 하지 않고, push는 사용자가 같은 요청에서 push까지 시켰을 때만 한다. 사용자가 "커밋해", "commit", `/commit`이라고 분명히 말할 때만 쓴다. "다 됐다", "마무리" 같은 말에는 먼저 확인을 받는다. `--no-verify`는 쓰지 않는다.
 argument-hint: "[커밋 메시지(선택)]"
 disable-model-invocation: true
 ---
 
 # /commit — 점검 후 커밋 (가벼운 판)
 
-점검을 통과한 뒤 **현재 브랜치에 커밋 하나**를 만들고 멈춘다. 이 템플릿은 혼자 쓰는 저장소라 브랜치·PR 흐름이 없다(참고 저장소의 브랜치 생성, PR, merge 단계는 뺐다). `git push`는 settings에서 막혀 있고, 이 스킬도 시도하지 않는다. 원격에 올리는 일은 사용자가 직접 한다.
+점검을 통과한 뒤 **현재 브랜치에 커밋 하나**를 만들고 멈춘다. 이 템플릿은 혼자 쓰는 저장소라 브랜치·PR 흐름이 없다(참고 저장소의 브랜치 생성, PR, merge 단계는 뺐다). `git push`는 사용자가 "push까지" 요청했을 때만 커밋 뒤에 `git push origin HEAD`로 한 번 한다(settings의 ask 승인 창을 거친다). 강제 push(`--force`, `-f`)는 settings가 거부하고 이 스킬도 쓰지 않는다. push가 거절되면(원격이 앞서 있음) pull·rebase로 맞추지 않고 멈춰서 보고한다.
 
 **사용자가 커밋을 요청할 때만** 실행한다. 작업을 끝냈다고 스스로 커밋하지 않는다.
 
@@ -92,10 +92,10 @@ pre-commit 훅이 커밋을 막으면 0단계의 BLOCK과 똑같이 다룬다. �
 - 커밋 해시와 제목, 현재 브랜치
 - 점검 결과(통과, 경고 수와 내용)
 - 스테이징하지 않고 남은 변경이 있으면 그 목록
-- **push하지 않았다**는 것. 원격에 올리려면 사용자가 직접 `git push`한다.
+- push 여부: 요청받아 push했으면 원격과 범위(`old..new`), 요청이 없었으면 "push하지 않았다".
 
 ## 하지 않는 것
 
-- 브랜치 만들기, PR 열기, merge, rebase, push
+- 브랜치 만들기, PR 열기, merge, rebase, 강제 push, 요청 없는 push
 - `git add -A` / `.`, `--no-verify`, `--amend`(사용자가 요청하지 않는 한)
 - 점검에서 걸린 내용을 Claude가 마음대로 고쳐 통과시키기. 특히 숫자·주장 문장(장부 FAIL)은 고치지 않고 보고한다

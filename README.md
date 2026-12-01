@@ -54,7 +54,7 @@ init-project 스킬 절차대로 초기화해줘.
 | 외부 도구 | Zotero MCP, `phd-skills`, `openalex`, XeLaTeX(kotex), Quarto, poppler, Playwright | 있는지 표로 보고, 원하면 설치. 없어도 템플릿은 동작 |
 | 발표 사용 여부 | 쓴다 / 안 쓴다 | 안 쓰면 `Slides/`, `Quarto/`, `Preambles/`, `site/`, `templates/`와 발표 스킬을 지울지 묻는다 |
 | fileaudit | 쓴다 / 안 쓴다(기본) | 위임 작업을 해시로 검증하고 싶을 때만 |
-| `git push` | 거부(기본) / 허용 | 허용하려면 settings의 deny 줄을 뺀다 |
+| `git push` | 요청 시 승인 후(기본) / 거부 | 막으려면 settings의 ask에 있는 `git push` 두 줄을 deny로 옮긴다. 강제 push는 항상 거부 |
 | 안 쓰는 스킬 | 남김(기본) / 지움 | 지울 때는 묻는다 |
 
 ### 1.4 초기화 뒤 직접 확인
@@ -385,8 +385,8 @@ hooks가 넣어 주는 내용은 과거 기록이다. Claude는 현재 파일·g
 
 | 종류 | 대상 |
 |---|---|
-| deny(거부) | 비밀 파일(`.env` 계열, `*.pem`, `*.key`, `credentials*`) 읽기·쓰기(`.env.example`은 예외), `data/raw/**` 쓰기, `.changelog/`·`CHANGELOG.md` 직접 편집, `git push`, `reset --hard`·`clean`·`checkout .`·`restore .`, `add -A`/`--all`/`.` |
-| ask(승인) | `config/**`, `docs/decisions/**`, `docs/claims/**`, `trial_registry.csv`, `.claude/settings.json`·`hooks/`·`rules/`, `.githooks/`, `git rebase`·`merge`·`pull`·`commit --amend`·`commit --no-verify` |
+| deny(거부) | 비밀 파일(`.env` 계열, `*.pem`, `*.key`, `credentials*`) 읽기·쓰기(`.env.example`은 예외), `data/raw/**` 쓰기, `.changelog/`·`CHANGELOG.md` 직접 편집, 강제 push(`--force`, `-f`, `--mirror`)·원격 삭제(`--delete`), `reset --hard`·`clean`·`checkout .`·`restore .`, `add -A`/`--all`/`.` |
+| ask(승인) | `config/**`, `docs/decisions/**`, `docs/claims/**`, `trial_registry.csv`, `.claude/settings.json`·`hooks/`·`rules/`, `.githooks/`, `git rebase`·`merge`·`pull`·`commit --amend`·`commit --no-verify`, `git push`(사용자가 요청할 때만, 승인 창) |
 | allow(허용) | 읽기 전용 git, 점검 도구(`lint_docs`, `check_numbers`, `quality_check`, `selftest`, 슬라이드·TikZ·팔레트 점검) |
 
 개인적으로 더 넓은 권한은 `.claude/settings.local.json`(git 제외)에.
