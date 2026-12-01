@@ -1,0 +1,47 @@
+% =============================================================================
+% TEMPLATE.tex — 최소 Beamer 예시(작업 흐름 확인용, XeLaTeX + kotex)
+%
+% Preambles/header.tex를 불러오므로 한국어·팔레트·\claim 표지가 바로 된다.
+% 복사해서 새 강의를 만든다: Slides/Lecture1_주제.tex
+%
+% 컴파일: /compile-latex TEMPLATE
+% 손으로: cd Slides; TEXINPUTS=../Preambles; xelatex TEMPLATE.tex
+% =============================================================================
+
+\documentclass{beamer}
+\usetheme{Madrid}
+\input{header}
+
+\title{TEMPLATE: 작업 흐름 예시}
+\author{이름}
+\institute{소속}
+\date{\today}
+
+\begin{document}
+
+\frame{\titlepage}
+
+\begin{frame}{이 예시가 있는 이유}
+    \begin{itemize}
+        \item XeLaTeX와 kotex가 설치되어 동작하는지 확인한다
+        \item \texttt{/compile-latex}가 PDF를 만드는지 확인한다
+        \item 3회 컴파일 + bibtex 과정을 거친다(아래 인용 참고)
+        \item 숫자는 주장 장부 표지로 쓴다: 효과 크기 \claim{C1}{0.342}
+    \end{itemize}
+    자리표시 인용: \cite{Example2024_article}.
+\end{frame}
+
+\begin{frame}{다음 단계}
+    \begin{enumerate}
+        \item 이 파일 컴파일: \texttt{/compile-latex TEMPLATE}
+        \item Quarto로 옮기기: \texttt{/translate-to-quarto TEMPLATE.tex}
+        \item 이 파일을 복사해 실제 강의를 만든다
+    \end{enumerate}
+\end{frame}
+
+\begin{frame}{참고문헌}
+    \bibliographystyle{plain}
+    \bibliography{../Bibliography_base}
+\end{frame}
+
+\end{document}

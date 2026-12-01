@@ -1,0 +1,33 @@
+% paper/main.tex — 최소 한국어 논문 원고(XeLaTeX + kotex)
+% 컴파일: /compile-latex paper/main
+% 숫자는 주장 장부 표지 \claim{ID}{값}으로 쓴다(docs/claims/main.md).
+
+\documentclass[11pt]{article}
+\usepackage{kotex}
+\usepackage{amsmath, amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage[colorlinks=true]{hyperref}
+
+% 주장 장부 표지: 값만 찍는다. tools/check_numbers.py가 ID를 읽는다.
+\newcommand{\claim}[2]{#2}
+
+\title{논문 제목}
+\author{이름}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+요약을 쓴다.
+\end{abstract}
+
+\section{서론}
+% 예: 추정한 효과는 \claim{C1}{0.342}이다. (장부 docs/claims/main.md에 C1을 만든 뒤 주석을 푼다)
+여기에 본문을 쓴다 \cite{Example2024_article}.
+
+\bibliographystyle{plain}
+\bibliography{../Bibliography_base}
+
+\end{document}

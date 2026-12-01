@@ -1,0 +1,37 @@
+---
+title: "TEMPLATE: 작업 흐름 예시"
+author: "이름"
+institute: "소속"
+lang: ko
+format:
+  revealjs:
+    theme: [default, theme-template.scss]
+    slide-number: true
+    incremental: false
+jupyter: python3
+---
+
+# 이 예시가 있는 이유
+
+- Quarto가 설치되어 동작하는지 확인한다
+- `/deploy TEMPLATE`가 HTML 슬라이드를 만드는지 확인한다
+- 숫자는 주장 장부 표지로 쓴다: 효과 크기 0.342<!--C1-->
+
+# Python 그림
+
+```{python}
+#| echo: false
+import plotly.express as px
+px.line(x=[1, 2, 3], y=[1, 4, 9])
+```
+
+# 다음 단계
+
+1. 렌더: `/deploy TEMPLATE`
+2. 미리 보기: `quarto preview Quarto/TEMPLATE.qmd`
+3. 이 파일을 복사해 실제 강의를 만든다
+
+<!--
+  템플릿이다. 복사해서 강의를 만든다. Quarto/theme-template.scss 와
+  Python(plotly) 말고는 의존하는 것이 없다.
+-->
