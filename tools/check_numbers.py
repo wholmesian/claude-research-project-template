@@ -4,7 +4,9 @@
 Python 3.9+ 표준 라이브러리만 사용한다. Windows/Linux에서 같게 동작한다.
 기본 root는 이 파일이 있는 tools/ 의 부모 폴더이며 --root로 바꾼다.
 
-    python tools/check_numbers.py [REPORT.md ...] [--root DIR] [--require-all] [--no-coverage] [--json]
+    python tools/check_numbers.py [REPORT.md|LEDGER.md ...] [--root DIR] [--require-all] [--no-coverage] [--stale-only] [--json]
+
+주장 장부(docs/claims/*.md)도 읽는다: 수직(값 vs 출처), 수평(원고 표지 vs 장부), STALE. 아래 "주장 장부" 절 참고.
 
 표 형식(reports/TEMPLATE.md): `보고서 수치 | 원시 산출물(경로, 키) | 대조 결과`
 원시 산출물 칸: `경로#키 [*k]`
@@ -440,12 +442,237 @@ def render(res: Dict[str, Any]) -> str:
     return "\n".join(out)
 
 
+# ---------------------------------------------------------------- 주장 장부(docs/claims/*.md)
+#
+# 장부 = 두 표. 제목에 "주장"이 든 표와 "표시"가 든 표(docs/claims/TEMPLATE.md).
+#   주장: | ID | 값 | 출처(경로#키) | 스크립트 | 허용 오차 | 상태 | 확인 날짜 | 메모 |
+#   표시: | ID | 파일 | 표시 자릿수 |
+# 원고 안의 표지: 마크다운·Quarto·HTML은 숫자 바로 뒤 `<!--C1-->`, LaTeX는 `\claim{C1}{0.342}`.
+# 판정: PASS / FAIL / STALE / UNVERIFIED / EXPLAINED.
+#   수직: 값 vs 출처. 허용 오차 칸이 비면 값의 자릿수, `exact`면 0, 숫자면 그 절대 오차.
+#   EXPLAINED: 수직 FAIL이고, 장부 상태 칸이 EXPLAINED이며 메모가 비어 있지 않을 때만(사용자가 적는다).
+#   수평: 표시 파일의 표지 숫자를 장부 값과 그 표시의 자릿수로 비교. 표지가 없으면 FAIL. EXPLAINED 불가.
+#   STALE: 출처 파일·스크립트의 수정 시각이 확인 날짜보다 나중. 경고(--stale-only에서는 실패).
+
+PASS, FAIL, STALE, UNVERIFIED, EXPLAINED = "PASS", "FAIL", "STALE", "UNVERIFIED", "EXPLAINED"
+LEDGER_SKIP = {"README.md", "TEMPLATE.md", "replication-log.md"}
+MD_MARK_RE = re.compile(r"(?P<num>[+\-−]?\d[\d,]*(?:\.\d+)?%?)\s*<!--\s*(?P<id>[A-Za-z][\w.-]*)\s*-->")
+TEX_MARK_RE = re.compile(r"\\claim\{(?P<id>[A-Za-z][\w.-]*)\}\{(?P<num>[^{}]*)\}")
+ID_LIKE_RE = re.compile(r"^[A-Za-z][\w.-]*$")
+
+
+def _tables(lines: List[str]) -> List[Tuple[str, List[str], List[Tuple[int, List[str]]]]]:
+    """(가장 가까운 제목, 헤더, [(줄번호, 셀)]) 목록."""
+    out = []
+    heading, i = "", 0
+    while i < len(lines):
+        hm = HEADING_RE.match(lines[i])
+        if hm:
+            heading = hm.group(2)
+        cells = split_row(lines[i])
+        if cells is not None:
+            block = []
+            while i < len(lines) and split_row(lines[i]) is not None:
+                block.append((i + 1, split_row(lines[i])))
+                i += 1
+            if len(block) >= 2 and is_sep_row(block[1][1]):
+                out.append((heading, [clean_cell(c) for c in block[0][1]], block[2:]))
+            continue
+        i += 1
+    return out
+
+
+def _col(header: List[str], *names: str) -> Optional[int]:
+    for i, h in enumerate(header):
+        if any(n in h for n in names):
+            return i
+    return None
+
+
+def is_ledger(lines: List[str]) -> bool:
+    return any("주장" in h and _col(hd, "ID") is not None and _col(hd, "출처") is not None
+               for h, hd, _ in _tables(lines))
+
+
+def _parse_date(s: str) -> Optional[float]:
+    import datetime as _dt
+    s = s.strip()
+    for f in ("%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M", "%Y-%m-%d"):
+        try:
+            d = _dt.datetime.strptime(s[:16] if "%H" in f else s[:10], f)
+        except ValueError:
+            continue
+        if f == "%Y-%m-%d":
+            d = d + _dt.timedelta(days=1)  # 그날 끝까지 확인한 것으로 본다
+        return d.timestamp()
+    return None
+
+
+def _decimals(text: str) -> int:
+    m = re.search(r"\.(\d+)", text)
+    return len(m.group(1)) if m else 0
+
+
+def find_marks(root: Path, rel: str) -> Dict[str, List[Tuple[int, str]]]:
+    """표시 파일 안의 표지 -> {ID: [(줄번호, 숫자 글자)]}. 파일이 없으면 ValueError."""
+    p = (root / rel).resolve()
+    if not p.is_file():
+        raise ValueError("표시 파일 없음: %s" % rel)
+    marks: Dict[str, List[Tuple[int, str]]] = {}
+    for n, ln in enumerate(read_lines(p), 1):
+        for rx in (MD_MARK_RE, TEX_MARK_RE):
+            for m in rx.finditer(ln):
+                marks.setdefault(m.group("id"), []).append((n, m.group("num").strip()))
+    return marks
+
+
+def check_ledger(path: Path, root: Path, loader: Loader, stale_only: bool = False) -> Dict[str, Any]:
+    lines = read_lines(path)
+    res: Dict[str, Any] = {"ledger": str(path), "claims": [], "displays": [], "unknown_marks": [],
+                           "counts": {k: 0 for k in (PASS, FAIL, STALE, UNVERIFIED, EXPLAINED)}}
+    claims: Dict[str, Dict[str, Any]] = {}
+    displays: List[Tuple[int, str, str, str]] = []
+    for heading, hd, rows in _tables(lines):
+        if "주장" in heading and _col(hd, "ID") is not None:
+            ci = {k: _col(hd, *names) for k, names in {
+                "id": ("ID",), "value": ("값",), "src": ("출처",), "script": ("스크립트",),
+                "tol": ("허용",), "status": ("상태",), "date": ("확인",), "memo": ("메모",)}.items()}
+            for lineno, cells in rows:
+                cells = [clean_cell(c) for c in cells]
+                get = lambda k: cells[ci[k]] if ci[k] is not None and ci[k] < len(cells) else ""  # noqa: E731
+                if not get("id") or not ID_LIKE_RE.match(get("id")):
+                    continue
+                claims[get("id")] = {"line": lineno, **{k: get(k) for k in ci}}
+        elif "표시" in heading and _col(hd, "ID") is not None:
+            ii, fi, pi = _col(hd, "ID"), _col(hd, "파일"), _col(hd, "자릿수")
+            for lineno, cells in rows:
+                cells = [clean_cell(c) for c in cells]
+                cid = cells[ii] if ii is not None and ii < len(cells) else ""
+                f = cells[fi] if fi is not None and fi < len(cells) else ""
+                prec = cells[pi] if pi is not None and pi < len(cells) else ""
+                if cid and f:
+                    displays.append((lineno, cid, f.replace("\\", "/"), prec))
+
+    for cid, c in claims.items():
+        r: Dict[str, Any] = {"id": cid, "line": c["line"], "status": "", "note": "", "stale": False,
+                             "value": c["value"], "source_value": None}
+        verified_at = _parse_date(c["date"]) if c["date"] else None
+        # STALE: 출처 파일·스크립트가 확인 날짜보다 새것
+        for rel in [parse_source(c["src"])[0] if "#" in c["src"] else "", c["script"]]:
+            p = (root / rel) if rel else None
+            if p and p.is_file() and verified_at is not None and p.stat().st_mtime > verified_at:
+                r["stale"] = True
+                r["note"] = "%s가 확인 날짜(%s) 뒤에 바뀜" % (rel, c["date"])
+        if stale_only:
+            r["status"] = STALE if r["stale"] else PASS
+        else:
+            num = parse_report_number(c["value"])
+            if num is None or not c["src"]:
+                r["status"] = UNVERIFIED
+                r["note"] = r["note"] or "값 또는 출처 없음"
+            else:
+                tcell = c["tol"].strip().lower()
+                if tcell in ("exact", "정확"):
+                    tol = 0.0
+                elif tcell:
+                    try:
+                        tol = abs(float(tcell.replace("±", "").replace("−", "-")))
+                    except ValueError:
+                        tol = num.tol
+                        r["note"] = "허용 오차 칸을 읽지 못해 자릿수 기준 사용"
+                else:
+                    tol = num.tol
+                try:
+                    p_, key, mult = parse_source(c["src"])
+                    val = loader.value(p_, key)
+                    if mult:
+                        val = val * mult[1] if mult[0] in ("*", "×") else val / mult[1]
+                    r["source_value"] = val
+                    if close(num.value, val, tol) or (num.pct and not mult and close(num.value, val * 100, tol)):
+                        r["status"] = PASS
+                    elif c["status"].upper().startswith(EXPLAINED) and c["memo"].strip():
+                        r["status"] = EXPLAINED
+                        r["note"] = "사용자 메모: " + c["memo"][:80]
+                    else:
+                        r["status"] = FAIL
+                        r["note"] = "허용 오차 %s" % fmt(tol) + (" / 장부는 PASS로 적음" if c["status"].upper() == PASS else "")
+                except ValueError as e:
+                    r["status"] = FAIL
+                    r["note"] = "원천 오류: %s" % e
+            if r["stale"] and r["status"] == PASS:
+                r["status"] = STALE
+        res["claims"].append(r)
+        res["counts"][r["status"]] += 1
+
+    if not stale_only:
+        mark_cache: Dict[str, Any] = {}
+        seen_files = set()
+        for lineno, cid, f, prec in displays:
+            d: Dict[str, Any] = {"id": cid, "file": f, "line": lineno, "status": "", "note": ""}
+            seen_files.add(f)
+            if f not in mark_cache:
+                try:
+                    mark_cache[f] = find_marks(root, f)
+                except ValueError as e:
+                    mark_cache[f] = e
+            marks = mark_cache[f]
+            c = claims.get(cid)
+            if c is None:
+                d.update(status=FAIL, note="주장 표에 없는 ID")
+            elif isinstance(marks, ValueError):
+                d.update(status=FAIL, note=str(marks))
+            elif cid not in marks:
+                d.update(status=FAIL, note="표지 없음(NOT_FOUND)")
+            else:
+                ledger_num = parse_report_number(c["value"])
+                bad = []
+                for mline, text in marks[cid]:
+                    shown = parse_report_number(text)
+                    if shown is None or ledger_num is None:
+                        bad.append("줄 %d: 숫자를 읽지 못함" % mline)
+                        continue
+                    dp = min(_decimals(text), _decimals(c["value"])) if not shown.pct or ledger_num.pct else _decimals(text)
+                    lv = ledger_num.value * (100 if shown.pct and not ledger_num.pct else 1)
+                    if round(shown.value, dp) != round(lv, dp) and not close(shown.value, lv, 0.5 * 10 ** -dp):
+                        bad.append("줄 %d: %s (장부 %s)" % (mline, text, c["value"]))
+                    if prec.strip().isdigit() and int(prec) != _decimals(text):
+                        d["note"] = "표시 자릿수 %s와 실제 %d가 다름" % (prec, _decimals(text))
+                d["status"] = FAIL if bad else PASS
+                if bad:
+                    d["note"] = "; ".join(bad)
+            res["displays"].append(d)
+            res["counts"][d["status"]] += 1
+        for f, marks in mark_cache.items():
+            if isinstance(marks, dict):
+                for cid in marks:
+                    if cid not in claims:
+                        res["unknown_marks"].append({"file": f, "id": cid})
+    return res
+
+
+def render_ledger(res: Dict[str, Any]) -> str:
+    out = ["== %s (장부)" % res["ledger"]]
+    for r in res["claims"]:
+        src = "" if r["source_value"] is None else " 원천 %s" % fmt(r["source_value"])
+        out.append("  [%s] %s = %s%s (줄 %d)%s" % (r["status"], r["id"], r["value"], src, r["line"],
+                                                  (" - " + r["note"]) if r["note"] else ""))
+    for d in res["displays"]:
+        out.append("  [%s] 표시 %s @ %s (줄 %d)%s" % (d["status"], d["id"], d["file"], d["line"],
+                                                    (" - " + d["note"]) if d["note"] else ""))
+    for u in res["unknown_marks"]:
+        out.append("  WARN 장부에 없는 표지 %s @ %s" % (u["id"], u["file"]))
+    c = res["counts"]
+    out.append("  요약: " + ", ".join("%s %d" % (k, c[k]) for k in (PASS, FAIL, STALE, UNVERIFIED, EXPLAINED)))
+    return "\n".join(out)
+
+
 def main(argv: Optional[List[str]] = None) -> int:
-    ap = argparse.ArgumentParser(description="보고서 수치를 원시 산출물과 대조")
-    ap.add_argument("reports", nargs="*", help="대조할 보고서(없으면 reports/ 의 날짜 붙은 *.md 전부)")
+    ap = argparse.ArgumentParser(description="보고서 수치·주장 장부를 원시 산출물과 대조")
+    ap.add_argument("reports", nargs="*", help="대조할 보고서 또는 장부(없으면 reports/ 날짜 붙은 *.md와 docs/claims/ 장부 전부)")
     ap.add_argument("--root", default=str(Path(__file__).resolve().parent.parent), help="저장소 루트(기본: tools/ 의 부모)")
     ap.add_argument("--require-all", action="store_true", help="미검증·파싱 불가·표 없음도 실패로 본다")
     ap.add_argument("--no-coverage", action="store_true", help="요약 구간 수치 누락 검사(COVERAGE)를 끈다")
+    ap.add_argument("--stale-only", action="store_true", help="장부의 STALE만 본다(값을 읽지 않음). STALE이 있으면 종료 코드 1")
     ap.add_argument("--json", action="store_true", help="JSON으로 출력")
     args = ap.parse_args(argv)
 
@@ -459,38 +686,56 @@ def main(argv: Optional[List[str]] = None) -> int:
             if not p.is_file() and not p.is_absolute() and (root / a).is_file():
                 p = root / a
             if not p.is_file():
-                ap.error("보고서 파일이 없음: %s" % a)
+                ap.error("파일이 없음: %s" % a)
             targets.append(p.resolve())
     else:
         d = root / "reports"
-        if d.is_dir():
+        if d.is_dir() and not args.stale_only:
             targets = sorted(f for f in d.iterdir() if f.is_file() and REPORT_NAME_RE.match(f.name))
+        cd = root / "docs" / "claims"
+        if cd.is_dir():
+            targets += sorted(f for f in cd.glob("*.md") if f.name not in LEDGER_SKIP)
 
     loader = Loader(root)
     results = []
     for t in targets:
-        r = check_report(t, loader, not args.no_coverage)
+        lines = read_lines(t)
+        if is_ledger(lines):
+            r = check_ledger(t, root, loader, args.stale_only)
+            r["kind"] = "ledger"
+            c = r["counts"]
+            r["ok"] = not (c[FAIL] or (args.stale_only and c[STALE]) or (args.require_all and c[UNVERIFIED]))
+            name_key = "ledger"
+        elif args.stale_only:
+            continue
+        else:
+            r = check_report(t, loader, not args.no_coverage)
+            r["kind"] = "report"
+            c = r["counts"]
+            r["ok"] = not (c[BAD] or c[SRC] or (args.require_all and (c[UNV] or c[PARSE] or r["table_line"] is None)))
+            name_key = "report"
         try:
-            r["report"] = t.relative_to(root).as_posix()
+            r[name_key] = t.relative_to(root).as_posix()
         except ValueError:
-            r["report"] = str(t)
+            r[name_key] = str(t)
         results.append(r)
 
-    failed = False
-    for r in results:
-        c = r["counts"]
-        r["ok"] = not (c[BAD] or c[SRC] or (args.require_all and (c[UNV] or c[PARSE] or r["table_line"] is None)))
-        failed = failed or not r["ok"]
+    failed = any(not r["ok"] for r in results)
     if args.json:
         print(json.dumps(results, ensure_ascii=False, indent=2))
     else:
         if not results:
-            print("대조할 보고서가 없음")
+            print("대조할 보고서·장부가 없음")
         for r in results:
-            print(render(r))
-        total = {k: sum(r["counts"][k] for r in results) for k in (OK, BAD, SRC, UNV, PARSE)}
-        if results:
-            print("전체 %d건: %s" % (len(results), ", ".join("%s %d" % (k, v) for k, v in total.items())))
+            print(render_ledger(r) if r["kind"] == "ledger" else render(r))
+        reps = [r for r in results if r["kind"] == "report"]
+        if reps:
+            total = {k: sum(r["counts"][k] for r in reps) for k in (OK, BAD, SRC, UNV, PARSE)}
+            print("보고서 %d건: %s" % (len(reps), ", ".join("%s %d" % (k, v) for k, v in total.items())))
+        leds = [r for r in results if r["kind"] == "ledger"]
+        if leds:
+            total = {k: sum(r["counts"][k] for r in leds) for k in (PASS, FAIL, STALE, UNVERIFIED, EXPLAINED)}
+            print("장부 %d건: %s" % (len(leds), ", ".join("%s %d" % (k, v) for k, v in total.items())))
     return 1 if failed else 0
 
 

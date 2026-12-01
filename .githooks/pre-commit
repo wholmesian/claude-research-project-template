@@ -1,0 +1,6 @@
+#!/bin/sh
+# 커밋 직전 점검. 내용은 tools/precommit.py. 설치: git config core.hooksPath .githooks
+ROOT="$(git rev-parse --show-toplevel)" || exit 0
+[ -f "$ROOT/tools/precommit.py" ] || exit 0
+if command -v python3 >/dev/null 2>&1 && python3 -c "" >/dev/null 2>&1; then PY=python3; else PY=python; fi
+exec "$PY" "$ROOT/tools/precommit.py"

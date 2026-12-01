@@ -12,6 +12,9 @@ Python 3.9+ 표준 라이브러리만 사용한다. Windows/Linux에서 같게 �
 from __future__ import annotations
 
 import argparse
+import csv
+import io
+import subprocess
 import datetime as dt
 import json
 import os
@@ -28,12 +31,15 @@ for _s in (sys.stdout, sys.stderr):
         pass
 
 SKIP_DIRS = {".git", ".changelog", "venv", ".venv", "node_modules", "__pycache__", ".ipynb_checkpoints"}
-PLACEHOLDER_SKIP_TOP = {".claude", "dot-claude", "optional", ".changelog"}  # 템플릿 원본/모듈은 {{ }}가 정상
+PLACEHOLDER_SKIP_TOP = {".claude", "dot-claude", ".changelog"}  # 템플릿 원본/모듈은 {{ }}가 정상
 ALL_CODES = [
     "TILDE", "PLACEHOLDER", "ADR-INDEX", "ADR-DUP", "ADR-GAP", "ADR-STATUS", "ADR-SUPERSEDE", "ADR-LONG",
     "RPT-NAME", "RPT-INDEX", "STALE-STATUS", "STALE-CHANGELOG", "CLAUDE-LEN", "CLAUDE-DATE",
-    "ENV-IGNORE", "ENV-EXAMPLE",
+    "ENV-IGNORE", "ENV-EXAMPLE", "SKILL-INDEX", "RULE-PATHS", "RULE-REVIEW", "RULE-INDEX", "HOOK-FILE",
+    "LINK", "HYGIENE", "SPEC-BLOCKED", "CLAIMS-STALE", "MEMORY-FORMAT", "EXPLORE-INDEX", "PREREG-CONFIG", "REGISTRY", "SKILL-SPEC", "AGENT-SPEC", "ROOT-FILES",
 ]
+# 시험용 예제(오류를 일부러 심은 파일)와 원문 보관 문서는 링크·위생·물결표 점검에서 뺀다.
+LINK_SKIP = ("tools/fixtures/", ".claude/references/")
 
 ADR_FILE_RE = re.compile(r"^(\d{4})-.+\.md$")
 STATUS_LINE_RE = re.compile(r"^- 상태: \*\*(.+?)\*\*")
@@ -502,10 +508,508 @@ def check_secrets(root: Path) -> List[Finding]:
 
 # ---------------------------------------------------------------- 실행
 
+# ---------------------------------------------------------------- 8. 무결성(스킬·규칙·hooks 목록)
+
+def check_integrity(root: Path) -> List[Finding]:
+    res: List[Finding] = []
+    claude = root / "CLAUDE.md"
+    ctext = claude.read_text(encoding="utf-8-sig", errors="replace") if claude.is_file() else ""
+    sk = root / ".claude" / "skills"
+    if sk.is_dir() and ctext:
+        names = sorted(d.name for d in sk.iterdir() if (d / "SKILL.md").is_file())
+        for n in names:
+            if "`%s`" % n not in ctext:
+                res.append(Finding("WARN", "SKILL-INDEX", ".claude/skills/%s/SKILL.md" % n, None,
+                                   "CLAUDE.md 워크플로 목록에 없음"))
+        for m in re.finditer(r"^- \*\*`([\w:-]+)`\*\*", ctext, re.M):
+            if m.group(1) not in names and ":" not in m.group(1):
+                res.append(Finding("ERROR", "SKILL-INDEX", "CLAUDE.md", ctext[:m.start()].count("\n") + 1,
+                                   "목록의 스킬 `%s` 폴더가 없음" % m.group(1)))
+    rd = root / ".claude" / "rules"
+    if rd.is_dir():
+        readme = rd / "README.md"
+        rtext = readme.read_text(encoding="utf-8-sig", errors="replace") if readme.is_file() else ""
+        for f in sorted(rd.glob("*.md")):
+            head = f.read_text(encoding="utf-8-sig", errors="replace")[:600]
+            r = rel(root, f)
+            if not re.match(r"^---\s*\n(?:.*\n)*?paths:", head):
+                res.append(Finding("ERROR", "RULE-PATHS", r, 1,
+                                   "`paths:` 머리가 없음(범위 없는 규칙은 매 세션 읽힌다. 항상 적용할 규칙은 CLAUDE.md로)"))
+            if f.name != "README.md":
+                if "검수:" not in head:
+                    res.append(Finding("WARN", "RULE-REVIEW", r, None, "`검수:` 표시가 없음"))
+                if rtext and "`%s`" % f.name not in rtext:
+                    res.append(Finding("WARN", "RULE-INDEX", r, None, ".claude/rules/README.md 표에 없음"))
+        for no, ln in enumerate(rtext.splitlines(), 1):
+            if not ln.lstrip().startswith("|"):
+                continue  # 표 행만 본다
+            for m in re.finditer(r"`([\w-]+\.md)`", ln):
+                if m.group(1) != "README.md" and not (rd / m.group(1)).is_file():
+                    res.append(Finding("ERROR", "RULE-INDEX", rel(root, readme), no,
+                                       "목록의 규칙 `%s` 파일이 없음" % m.group(1)))
+    st = root / ".claude" / "settings.json"
+    if st.is_file():
+        try:
+            data = json.loads(st.read_text(encoding="utf-8-sig"))
+        except ValueError as e:
+            return res + [Finding("ERROR", "HOOK-FILE", ".claude/settings.json", None, "JSON 오류: %s" % e)]
+        cmds: List[str] = []
+        for groups in (data.get("hooks") or {}).values():
+            for g in groups or []:
+                cmds += [h.get("command", "") for h in g.get("hooks", [])]
+        if isinstance(data.get("statusLine"), dict):
+            cmds.append(data["statusLine"].get("command", ""))
+        for c in cmds:
+            for m in re.finditer(r"\$\{?CLAUDE_PROJECT_DIR\}?\"?/([^\"'\s]+)", c):
+                if not (root / m.group(1)).is_file():
+                    res.append(Finding("ERROR", "HOOK-FILE", ".claude/settings.json", None,
+                                       "등록된 파일이 없음: %s" % m.group(1)))
+    return res
+
+
+# ---------------------------------------------------------------- 9. 상대 링크
+
+def check_links(root: Path) -> List[Finding]:
+    res: List[Finding] = []
+    for p in walk_md(root):
+        r = rel(root, p)
+        if r.startswith(LINK_SKIP):
+            continue
+        for no, ln in iter_text_lines(read_lines(p)):
+            for m in LINK_RE.finditer(mask_code(ln)):
+                target = m.group(1).strip().split()[0] if m.group(1).strip() else ""
+                if not target or re.match(r"^[a-z][a-z0-9+.-]*:", target, re.I) or target.startswith("#"):
+                    continue
+                path = unquote(target.split("#", 1)[0])
+                if not path:
+                    continue
+                dest = (root / path.lstrip("/")) if path.startswith("/") else (p.parent / path)
+                if not dest.exists():
+                    res.append(Finding("ERROR", "LINK", r, no, "깨진 상대 링크: %s" % target))
+    return res
+
+
+# ---------------------------------------------------------------- 10. 저장소 위생
+
+def _git_files(root: Path) -> Optional[List[str]]:
+    import subprocess
+    try:
+        out = subprocess.run(["git", "-C", str(root), "-c", "core.quotepath=off", "ls-files", "-z",
+                              "--cached", "--others", "--exclude-standard"], capture_output=True, timeout=20)
+    except Exception:
+        return None
+    if out.returncode != 0:
+        return None
+    return [f for f in out.stdout.decode("utf-8", "replace").split("\0") if f]
+
+
+def check_hygiene(root: Path, max_mb: int = 50) -> List[Finding]:
+    res: List[Finding] = []
+    files = _git_files(root)
+    if files is None:
+        return res
+    junk = re.compile(r"(^|/)(\.DS_Store|Thumbs\.db|desktop\.ini|~\$[^/]*|[^/]*\.(tmp|bak|swp|orig))$", re.I)
+    for f in files:
+        if f.startswith(LINK_SKIP):
+            continue
+        p = root / f
+        if junk.search(f):
+            res.append(Finding("WARN", "HYGIENE", f, None, "임시·시스템 파일(.gitignore에 넣거나 지운다)"))
+        try:
+            size = p.stat().st_size
+        except OSError:
+            continue
+        if size > max_mb * 1024 * 1024:
+            res.append(Finding("WARN", "HYGIENE", f, None, "%.0fMB(%dMB 초과). 데이터는 git 밖이나 .gitignore로"
+                               % (size / 1048576, max_mb)))
+    return res
+
+
+# ---------------------------------------------------------------- 11. 명세 승인과 BLOCKED
+
+def check_specs(root: Path) -> List[Finding]:
+    res: List[Finding] = []
+    d = root / "docs" / "specs"
+    if not d.is_dir():
+        return res
+    for p in sorted(d.glob("*.md")):
+        if p.name in ("README.md", "TEMPLATE_SPEC.md"):
+            continue
+        lines = read_lines(p)
+        approved = any(re.search(r"\*\*Status:\*\*\s*APPROVED", ln, re.I) for ln in lines[:15])
+        if not approved:
+            continue
+        for no, ln in iter_text_lines(lines):
+            cells = split_row(ln)
+            if cells and any(c.strip().strip("`*") == "BLOCKED" for c in cells):
+                res.append(Finding("ERROR", "SPEC-BLOCKED", rel(root, p), no,
+                                   "APPROVED 명세에 BLOCKED 항목이 남아 있음"))
+    return res
+
+
+# ---------------------------------------------------------------- 12. 주장 장부 STALE
+
+def check_claims_stale(root: Path) -> List[Finding]:
+    res: List[Finding] = []
+    d = root / "docs" / "claims"
+    if not d.is_dir():
+        return res
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import check_numbers as cn  # type: ignore
+    except Exception:
+        return res
+    loader = cn.Loader(root)
+    for p in sorted(d.glob("*.md")):
+        if p.name in cn.LEDGER_SKIP or not cn.is_ledger(cn.read_lines(p)):
+            continue
+        r = cn.check_ledger(p, root, loader, stale_only=True)
+        for c in r["claims"]:
+            if c["status"] == cn.STALE:
+                res.append(Finding("WARN", "CLAIMS-STALE", rel(root, p), c["line"],
+                                   "%s: %s. `check_numbers.py`로 다시 대조" % (c["id"], c["note"])))
+    return res
+
+
+# ---------------------------------------------------------------- 13. MEMORY.md 형식
+
+LEARN_CATS = {"workflow", "tool", "data", "writing"}
+LEARN_RE = re.compile(r"^\s*(?:[-*]\s+)?\[LEARN:([^\]]*)\](.*)$")
+
+
+def check_memory(root: Path) -> List[Finding]:
+    res: List[Finding] = []
+    p = root / "MEMORY.md"
+    if not p.is_file():
+        return res
+    n = 0
+    for no, ln in enumerate(p.read_text(encoding="utf-8-sig", errors="replace").splitlines(), 1):
+        m = LEARN_RE.match(ln)
+        if not m:
+            continue
+        n += 1
+        cat, body = m.group(1).strip(), m.group(2)
+        if cat not in LEARN_CATS:
+            res.append(Finding("WARN", "MEMORY-FORMAT", "MEMORY.md", no,
+                               "분류 `%s`는 workflow/tool/data/writing 중 하나가 아님" % cat))
+        if "→" not in body:
+            res.append(Finding("WARN", "MEMORY-FORMAT", "MEMORY.md", no, "`틀린 것 → 맞는 것` 형식이 아님"))
+        if not re.search(r"\(\d{4}-\d{2}-\d{2}\)\s*$", body):
+            res.append(Finding("WARN", "MEMORY-FORMAT", "MEMORY.md", no, "끝에 `(YYYY-MM-DD)` 날짜가 없음"))
+    if n > 30:
+        res.append(Finding("INFO", "MEMORY-FORMAT", "MEMORY.md", None,
+                           "[LEARN] 항목 %d개(30개 초과): 정리 제안(낡은 것 삭제, 규칙 승격, /learn)" % n))
+    return res
+
+
+# ---------------------------------------------------------------- 14. 탐색 목록
+
+EXPLORE_NAME_RE = re.compile(r"(?:(?:graduated|abandoned)_)?\d{4}-\d{2}-\d{2}_[^\s`|/)\]]+")
+
+
+def check_explorations(root: Path) -> List[Finding]:
+    res: List[Finding] = []
+    d = root / "explorations"
+    readme = d / "README.md"
+    if not d.is_dir() or not readme.is_file():
+        return res
+    listed: Dict[str, int] = {}
+    for no, ln in enumerate(readme.read_text(encoding="utf-8-sig", errors="replace").splitlines(), 1):
+        if ln.lstrip().startswith("|"):
+            for m in EXPLORE_NAME_RE.finditer(ln):
+                listed.setdefault(m.group(0), no)
+    actual = {p.name for p in d.iterdir() if p.is_dir() and p.name != "ARCHIVE" and not p.name.startswith(".")}
+    arc = d / "ARCHIVE"
+    if arc.is_dir():
+        actual |= {p.name for p in arc.iterdir() if p.is_dir() and not p.name.startswith(".")}
+    for n in sorted(actual - set(listed)):
+        res.append(Finding("WARN", "EXPLORE-INDEX", "explorations/README.md", None,
+                           "폴더 `%s`가 진행 중·보관 표에 없음" % n))
+    for n in sorted(set(listed) - actual):
+        res.append(Finding("WARN", "EXPLORE-INDEX", "explorations/README.md", listed[n],
+                           "표의 `%s` 폴더가 없음" % n))
+    for p in sorted(d.iterdir()):
+        if p.is_dir() and p.name != "ARCHIVE" and p.name.startswith(("graduated_", "abandoned_")):
+            res.append(Finding("WARN", "EXPLORE-INDEX", rel(root, p), None, "보관 이름인데 ARCHIVE/ 밖에 있음"))
+    return res
+
+
+# ---------------------------------------------------------------- 15. 사전등록 ↔ config/
+
+FIXED_ROW_RE = re.compile(r"^\|\s*`?(config/[^`|#]+)#([^`|]+?)`?\s*\|\s*(.*?)\s*\|")
+
+
+def load_config(path: Path) -> Tuple[Optional[object], Optional[str]]:
+    """config 파일 -> (데이터, 읽지 못한 이유). YAML은 PyYAML이 있을 때만."""
+    text = path.read_text(encoding="utf-8-sig", errors="replace")
+    suf = path.suffix.lower()
+    try:
+        if suf == ".json":
+            return json.loads(text), None
+        if suf == ".toml":
+            try:
+                import tomllib  # type: ignore
+            except ImportError:
+                return None, "Python 3.11 미만이라 TOML을 읽지 못함"
+            return tomllib.loads(text), None
+        if suf in (".yaml", ".yml"):
+            try:
+                import yaml  # type: ignore
+            except ImportError:
+                return None, "PyYAML이 없어 YAML을 읽지 못함(pip install pyyaml). 대조하지 못했으므로 통과가 아님"
+            return yaml.safe_load(text), None
+    except Exception as e:  # 형식 오류
+        return None, "읽기 오류: %s" % e
+    return None, "지원하지 않는 형식(%s)" % suf
+
+
+def parse_registered(cell: str) -> object:
+    v = cell.strip().strip("`").strip()
+    if v.startswith(("[", "{")) or v in ("true", "false", "null"):
+        try:
+            return json.loads(v)
+        except ValueError:
+            pass
+    try:
+        return int(v)
+    except ValueError:
+        pass
+    try:
+        return float(v)
+    except ValueError:
+        pass
+    return v.strip('"').strip("'")
+
+
+def same_value(a: object, b: object) -> Optional[bool]:
+    """같으면 True, 다르면 False, 비교 불가(dict 등)면 None."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return a == b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return float(a) == float(b)
+    if isinstance(a, list) and isinstance(b, list):
+        if len(a) != len(b):
+            return False
+        rs = [same_value(x, y) for x, y in zip(a, b)]
+        return None if None in rs else all(rs)
+    if isinstance(a, dict) or isinstance(b, dict):
+        return None
+    return str(a) == str(b)
+
+
+def check_prereg(root: Path) -> List[Finding]:
+    res: List[Finding] = []
+    d = root / "docs" / "decisions"
+    if not d.is_dir():
+        return res
+    cache: Dict[str, Tuple[Optional[object], Optional[str]]] = {}
+    for f in adr_files(d):
+        lines = read_lines(f)
+        st = next((m.group(1) for ln in lines for m in [STATUS_LINE_RE.match(ln)] if m), "")
+        if norm_status(st)[0] not in ("확정", "확정(임시)"):
+            continue
+        r = rel(root, f)
+        in_sec = False
+        for no, ln in enumerate(lines, 1):
+            if ln.startswith("## "):
+                in_sec = ln.strip() == "## 고정 값"
+                continue
+            if not in_sec:
+                continue
+            m = FIXED_ROW_RE.match(ln)
+            if not m:
+                continue
+            cfile, key, cell = m.group(1).strip(), m.group(2).strip(), m.group(3)
+            cp = root / cfile
+            if not cp.is_file():
+                res.append(Finding("ERROR", "PREREG-CONFIG", r, no, "%s 파일이 없음" % cfile))
+                continue
+            if cfile not in cache:
+                cache[cfile] = load_config(cp)
+            data, why = cache[cfile]
+            if why:
+                res.append(Finding("WARN", "PREREG-CONFIG", r, no, "%s: %s" % (cfile, why)))
+                continue
+            cur: object = data
+            ok = True
+            for part in key.split("."):
+                if isinstance(cur, dict) and part in cur:
+                    cur = cur[part]
+                elif isinstance(cur, list) and part.isdigit() and int(part) < len(cur):
+                    cur = cur[int(part)]
+                else:
+                    ok = False
+                    break
+            if not ok:
+                res.append(Finding("ERROR", "PREREG-CONFIG", r, no, "%s에 키 `%s`가 없음" % (cfile, key)))
+                continue
+            reg = parse_registered(cell)
+            s = same_value(reg, cur)
+            if s is None:
+                res.append(Finding("WARN", "PREREG-CONFIG", r, no, "%s#%s: 비교할 수 없는 형식(중첩 구조)" % (cfile, key)))
+            elif not s:
+                res.append(Finding("ERROR", "PREREG-CONFIG", r, no,
+                                   "%s#%s = %r, 사전등록 값 %r. 사전등록과 다른 값으로 돌게 됨(정정은 새 ADR)" % (cfile, key, cur, reg)))
+    return res
+
+
+# ---------------------------------------------------------------- 16. 시도 기록부(덧붙이기만)
+
+REGISTRY_HEADER = ["날짜", "커밋", "스크립트_줄", "결과변수", "명세", "표본", "상태", "이유", "추정치"]
+REGISTRY_STATUS = {"kept", "dropped", "failed"}
+
+
+def check_registry(root: Path) -> List[Finding]:
+    res: List[Finding] = []
+    for p in sorted(root.rglob("trial_registry.csv")):
+        r = rel(root, p)
+        if r.startswith(("tools/fixtures/", ".git/")):
+            continue
+        text = p.read_text(encoding="utf-8-sig", errors="replace")
+        rows = list(csv.reader(io.StringIO(text)))
+        if not rows or [c.strip() for c in rows[0]] != REGISTRY_HEADER:
+            res.append(Finding("WARN", "REGISTRY", r, 1, "머리 행이 표준과 다름: " + ",".join(REGISTRY_HEADER)))
+        else:
+            for no, row in enumerate(rows[1:], 2):
+                if not any(c.strip() for c in row):
+                    continue
+                if len(row) != len(REGISTRY_HEADER):
+                    res.append(Finding("WARN", "REGISTRY", r, no, "열 %d개(표준 %d개)" % (len(row), len(REGISTRY_HEADER))))
+                elif row[6].strip() not in REGISTRY_STATUS:
+                    res.append(Finding("WARN", "REGISTRY", r, no, "상태 `%s`는 kept/dropped/failed가 아님" % row[6].strip()))
+        try:
+            g = subprocess.run(["git", "-C", str(root), "show", "HEAD:" + r], capture_output=True, timeout=20)
+        except Exception:
+            continue
+        if g.returncode != 0:
+            continue  # git 저장소가 아니거나 아직 커밋되지 않음
+        old = g.stdout.decode("utf-8-sig", "replace").replace("\r\n", "\n")
+        new = text.replace("\r\n", "\n")
+        old_lines = [x for x in old.split("\n") if x != ""]
+        new_lines = [x for x in new.split("\n") if x != ""]
+        if new_lines[:len(old_lines)] != old_lines:
+            bad = next((i + 1 for i, (a, b) in enumerate(zip(old_lines, new_lines)) if a != b),
+                       min(len(old_lines), len(new_lines)) + 1)
+            res.append(Finding("ERROR", "REGISTRY", r, bad,
+                               "커밋된 줄이 바뀌었거나 지워짐(덧붙이기만 허용. 정정은 새 줄로)"))
+    return res
+
+
+# ---------------------------------------------------------------- 17. 스킬·에이전트 머리말 (Agent Skills 명세)
+
+SPEC_NAME_RE = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
+SKILL_FIELDS = {"name", "description", "license", "compatibility", "metadata", "allowed-tools",
+                "when_to_use", "argument-hint", "arguments", "disable-model-invocation", "user-invocable",
+                "disallowed-tools", "model", "effort", "context", "agent", "background", "hooks", "paths", "shell"}
+
+
+def split_frontmatter(text: str) -> Tuple[Optional[str], str]:
+    t = text.replace("\r\n", "\n")
+    m = re.match(r"^---\n(.*?)\n---\n?(.*)$", t, re.S)
+    return (m.group(1), m.group(2)) if m else (None, t)
+
+
+def fm_field(fm: str, key: str) -> Optional[str]:
+    """그 줄의 값 + 들여쓴 이어지는 줄. 빈 값이 다음 키를 삼키지 않게 한다."""
+    m = re.search(r"^%s:[ \t]*(.*(?:\n[ \t]+\S.*)*)" % re.escape(key), fm, re.M)
+    if not m:
+        return None
+    v = m.group(1).strip()
+    if v in ("|", ">", "|-", ">-"):
+        v = ""
+        rest = fm[m.end():]
+        lines = []
+        for ln in rest.split("\n")[1:]:
+            if ln.startswith((" ", "\t")):
+                lines.append(ln.strip())
+            else:
+                break
+        v = " ".join(lines)
+    return v.strip().strip('"').strip("'")
+
+
+def check_spec(root: Path) -> List[Finding]:
+    res: List[Finding] = []
+    sk = root / ".claude" / "skills"
+    if sk.is_dir():
+        for f in sorted(sk.glob("*/SKILL.md")):
+            r = rel(root, f)
+            fm, body = split_frontmatter(f.read_text(encoding="utf-8-sig", errors="replace"))
+            if fm is None:
+                res.append(Finding("ERROR", "SKILL-SPEC", r, 1, "YAML 머리말이 없음"))
+                continue
+            name = fm_field(fm, "name") or ""
+            desc = fm_field(fm, "description") or ""
+            d = f.parent.name
+            if not name:
+                res.append(Finding("ERROR", "SKILL-SPEC", r, None, "`name`이 없음"))
+            elif not SPEC_NAME_RE.fullmatch(name):
+                res.append(Finding("ERROR", "SKILL-SPEC", r, None, "`name: %s`가 명세 형식(소문자·숫자·하이픈)이 아님" % name))
+            elif name != d:
+                res.append(Finding("ERROR", "SKILL-SPEC", r, None, "`name: %s`가 폴더 이름 `%s`와 다름" % (name, d)))
+            if not desc:
+                res.append(Finding("ERROR", "SKILL-SPEC", r, None, "`description`이 없음"))
+            elif len(desc) > 1024:
+                res.append(Finding("ERROR", "SKILL-SPEC", r, None, "`description` %d자(1024자 초과)" % len(desc)))
+            n = body.count("\n")
+            if n > 500:
+                res.append(Finding("WARN", "SKILL-SPEC", r, None, "본문 %d줄(500줄 초과): 참고 파일로 나누기 권장" % n))
+            keys = set(re.findall(r"^([A-Za-z_-]+):", fm, re.M))
+            unknown = sorted(keys - SKILL_FIELDS)
+            if unknown:
+                res.append(Finding("WARN", "SKILL-SPEC", r, None, "명세·Claude Code가 읽지 않는 필드 %s (metadata: 아래로)" % unknown))
+    ag = root / ".claude" / "agents"
+    if ag.is_dir():
+        for f in sorted(ag.glob("*.md")):
+            r = rel(root, f)
+            fm, _ = split_frontmatter(f.read_text(encoding="utf-8-sig", errors="replace"))
+            if fm is None:
+                res.append(Finding("ERROR", "AGENT-SPEC", r, 1, "YAML 머리말이 없음"))
+                continue
+            name = fm_field(fm, "name") or ""
+            if name != f.stem:
+                res.append(Finding("ERROR", "AGENT-SPEC", r, None, "`name: %s`가 파일 이름 `%s`와 다름" % (name, f.stem)))
+            if not fm_field(fm, "description"):
+                res.append(Finding("ERROR", "AGENT-SPEC", r, None, "`description`이 없음"))
+            if fm_field(fm, "tools") is None:
+                res.append(Finding("WARN", "AGENT-SPEC", r, None, "`tools`가 없음(모든 도구를 받는다. 검토 에이전트면 읽기 전용으로)"))
+    return res
+
+
+# ---------------------------------------------------------------- 18. 루트 허용 목록 (repo-hygiene)
+
+ROOT_ALLOWED = {"CLAUDE.md", "README.md", "MEMORY.md", "LICENSE", "CHANGELOG.md", "AGENTS.md",
+                ".gitignore", ".gitattributes", ".env.example", ".env", "Bibliography_base.bib",
+                "requirements.txt", "requirements.lock", "pyproject.toml", "uv.lock", "poetry.lock",
+                "environment.yml", "Dockerfile", ".dockerignore", "_quarto.yml", ".python-version"}
+
+
+def check_root_files(root: Path) -> List[Finding]:
+    res: List[Finding] = []
+    listed = None
+    try:
+        r = subprocess.run(["git", "-C", str(root), "-c", "core.quotepath=off", "ls-files", "-z",
+                            "--cached", "--others", "--exclude-standard"], capture_output=True, timeout=20)
+        if r.returncode == 0:
+            listed = {f for f in r.stdout.decode("utf-8", "replace").split("\0") if f and "/" not in f}
+    except Exception:
+        listed = None
+    if listed is None:  # git 저장소가 아니면 디스크에서 (무시 규칙은 모름)
+        listed = {p.name for p in root.iterdir() if p.is_file()}
+    for name in sorted(listed):
+        if name not in ROOT_ALLOWED:
+            res.append(Finding("WARN", "ROOT-FILES", name, None,
+                               "루트 허용 목록 밖의 파일. 폴더 안으로 옮기거나 지운다(.claude/rules/repo-hygiene.md)"))
+    return res
+
+
 def run_all(root: Path, stale_days: int) -> List[Finding]:
     return (check_tilde(root) + check_placeholder(root) + check_adr(root) + check_reports(root)
             + check_stale_status(root, stale_days) + check_stale_changelog(root, stale_days)
-            + check_claude_md(root) + check_secrets(root))
+            + check_claude_md(root) + check_secrets(root) + check_integrity(root) + check_links(root)
+            + check_hygiene(root) + check_specs(root) + check_claims_stale(root) + check_memory(root) + check_explorations(root)
+            + check_prereg(root) + check_registry(root) + check_spec(root)
+            + check_root_files(root))
 
 
 def main(argv: Optional[List[str]] = None) -> int:
